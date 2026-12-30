@@ -19,27 +19,37 @@ jobs:
           fetch-depth: 0
 
       - name: Apply v1.0.2 bundle and commit
+        shell: bash
         run: |
-          set -euo pipefail
-          curl -fsSL --retry 5 --retry-delay 3 -A "Mozilla/5.0" "https://aka.doubaocdn.com/s/y6vUETpFSj" -o /tmp/bundle.zip
-          python3 - <<'PY'
+          fail() { echo "::error title=SYNC_FAIL::$1"; exit 1; }
+          URL="https://aka.doubaocdn.com/s/y6vUETpFSj"
+          code=$(curl -sS -L -A "Mozilla/5.0" --max-time 45 -w "%{http_code}" -o /tmp/bundle.zip "$URL" || true)
+          size=$(stat -c%s /tmp/bundle.zip 2>/dev/null || echo 0)
+          echo "download http=$code size=$size"
+          head -c 200 /tmp/bundle.zip | xxd | head -n 3 || true
+          [ "$code" = "200" ] || fail "bundle download http=$code size=$size"
+          python3 - <<'PY' || fail "bundle is not a valid zip or extraction failed"
           import zipfile
           with zipfile.ZipFile('/tmp/bundle.zip') as z:
               names = z.namelist()
+              print('bundle entries', len(names))
+              if len(names) < 20:
+                  raise SystemExit(2)
               z.extractall('.')
-              print('extracted', len(names), 'files')
           PY
           rm -f .github/workflows/sync-v102.yml
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
-          git commit -m "release: GHMirrorDL v1.0.2 (soft light UI, Release parser + DnD, extreme speed engine)"
-          git push origin HEAD:main
+          git commit -m "release: GHMirrorDL v1.0.2 (soft light UI, Release parser + DnD, extreme speed engine)" || fail "git commit failed"
+          git push origin HEAD:main || fail "git push failed"
 
       - name: Trigger Windows build
+        if: success()
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh workflow run build.yml --ref main -R "${{ github.repository }}"
+          if ! gh workflow run build.yml --ref main -R "${{ github.repository }}"; then echo "::error title=TRIGGER_FAIL::gh workflow run failed"; exit 1; fi
           sleep 3
           gh run list --workflow build.yml --limit 3 -R "${{ github.repository }}"
