@@ -1,0 +1,4 @@
+# GHMirrorDL 运行本体：零第三方依赖（仅 Python 3.9+ 标准库 + tkinter）
+# 仅“构建 Windows EXE / 生成图标”时需要以下构建依赖：
+pyinstaller>=6.0
+pillow>=10.0
