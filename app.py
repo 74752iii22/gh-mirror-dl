@@ -24,9 +24,10 @@ def run_cli(argv: list[str]) -> int:
     from ghmdl import config as cfgmod, hardware
     from ghmdl.engine import DownloadEngine
     from ghmdl.mirrors import filename_from_url, normalize_url, pick_total, probe_mirrors, rank_results
+    from ghmdl.engines import create_engine, kind_label, resolve_input, suggest_name
 
-    ap = argparse.ArgumentParser(prog="ghmdl --cli", description="GHMirrorDL 命令行模式：智能选最快镜像 + 多线程下载")
-    ap.add_argument("url", help="下载链接（GitHub Release / raw / archive 等）")
+    ap = argparse.ArgumentParser(prog="ghmdl --cli", description="GHMirrorDL 命令行模式：镜像多线程 + 多协议下载")
+    ap.add_argument("url", help="下载链接（GitHub / 直链 / FTP / 磁力 / 种子 / m3u8 / 视频站点）")
     ap.add_argument("-o", "--out-dir", default=".", help="保存目录（默认当前目录）")
     ap.add_argument("-t", "--threads", type=int, default=0, help="线程数（默认按硬件自动适配）")
     ap.add_argument("--chunk", type=float, default=0.0, help="分块大小 MB（默认自动）")
@@ -34,17 +35,74 @@ def run_cli(argv: list[str]) -> int:
     ap.add_argument("--probe-only", action="store_true", help="只测速不下载")
     args = ap.parse_args(argv)
 
-    url = normalize_url(args.url)
+    url, kind, _ecode = resolve_input(args.url)
     if not url:
         print("链接无效：", args.url)
+        return 2
+    if kind == "ed2k":
+        print("ed2k 链接需要 eMule / aMule 内核，本软件暂不支持")
         return 2
     cfg = cfgmod.load_config()
     print(f"{APP_NAME} v{__version__} · CLI 模式")
     print(f"链接：{url}")
+    print(f"下载方式：{kind_label(kind)}")
     print(f"硬件：{hardware.system_label()}")
+    if kind != "http":
+        os.makedirs(args.out_dir, exist_ok=True)
+        dest = os.path.join(args.out_dir, suggest_name(url, kind))
+        plan = hardware.recommend_plan(None, threads=args.threads if args.threads > 0 else None)
+        threads = max(4, min(16, int(plan["threads"])))
+        eng = create_engine(kind, url, args.out_dir, dest, threads=threads, sha256=args.sha256 or None)
+        if eng is None:
+            print("不支持的链接类型")
+            return 2
+        result = {"status": "error"}
+
+        def runner_g():
+            result["status"] = eng.run()
+
+        import threading as _th
+        th = _th.Thread(target=runner_g, daemon=True)
+        th.start()
+        last_line = 0.0
+        try:
+            while th.is_alive():
+                for line in eng.drain_logs():
+                    print(line, flush=True)
+                now = time.time()
+                if now - last_line >= 0.5:
+                    st = eng.stats()
+                    tot = st["total"]
+                    cur = st["done"]
+                    pct = (cur / tot * 100) if tot else 0
+                    print(f"\r进度 {pct:5.1f}% · {cur / 1048576:8.2f}/{(tot / 1048576) if tot else 0:.2f} MiB · "
+                          f"{st['speed'] / 1048576:6.2f} MiB/s · 活动连接 {st['active']}/{st['threads']}   ",
+                          end="", flush=True)
+                    last_line = now
+                time.sleep(0.1)
+            th.join()
+            for line in eng.drain_logs():
+                print(line, flush=True)
+            print()
+        except KeyboardInterrupt:
+            print("\n正在取消…")
+            eng.cancel()
+            th.join(timeout=8)
+        st = eng.stats()
+        if result["status"] == "done":
+            print(f"下载完成：{st.get('dest') or dest}")
+            print(f"峰值速度：{st['peak'] / 1048576:.2f} MiB/s" + (f" · SHA-256：{st['sha256_actual']}" if st["sha256_actual"] else ""))
+            return 0
+        print(f"下载未完成：{st.get('error') or result['status']}")
+        return 1
     print("正在并发探测镜像节点…")
     t0 = time.time()
-    results = probe_mirrors(url, cfg["mirrors"], probe_bytes=512 * 1024, timeout=6.0)
+    from ghmdl.engines import filter_mirrors_for_url
+    from ghmdl.mirrors import is_github_url
+    cli_cfgs = filter_mirrors_for_url(url, cfg["mirrors"])
+    if not is_github_url(url):
+        cli_cfgs = [m for m in cli_cfgs if m.get("enabled", True)]
+    results = probe_mirrors(url, cli_cfgs, probe_bytes=512 * 1024, timeout=6.0)
     ranked = rank_results(results)
     total = pick_total(results)
     print(f"\n{'节点':<22}{'状态':<10}{'延迟':>9}{'测速':>14}  分块")
@@ -142,6 +200,17 @@ def run_smoke_test(outfile: str | None = None) -> int:
     for s in samples:
         app._update_probe_row(s)
     root.update()
+    # 遍历三个页面 / 通知条 / 可展开日志，确认全部可渲染
+    app._show_page("nodes", animate=False)
+    root.update()
+    app._show_page("settings", animate=False)
+    root.update()
+    app._show_page("download", animate=False)
+    root.update()
+    app.log_panel.toggle(expand=True)
+    root.update()
+    app.toast.show("冒烟测试", kind="success", duration=600)
+    root.update()
     ok = True
     tip = root.title()
     root.destroy()
@@ -209,6 +278,95 @@ def run_selftest(url: str, outdir: str, outfile: str) -> int:
     return 0 if ok else 1
 
 
+def run_enginetest(outfile: str) -> int:
+    """打包后引擎自检：确认内置 aria2c 与 yt-dlp 可执行并完成真实下载（全本地回环，不依赖外网）。"""
+    import functools
+    import http.server
+    import socketserver
+    import tempfile
+
+    lines: list[str] = []
+    ok = False
+
+    def log(line: str):
+        lines.append(line)
+        try:
+            with open(outfile, "w", encoding="utf-8") as f:
+                f.write("\n".join(lines))
+        except Exception:
+            pass
+
+    try:
+        from ghmdl import engines
+
+        info = engines.probe_engines(force=True)
+        log(f"aria2={info['aria2']['ok']} {info['aria2']['version']} path={info['aria2']['path']}")
+        log(f"ytdlp={info['ytdlp']['ok']} {info['ytdlp']['version']} path={info['ytdlp']['path']}")
+        if not (info["aria2"]["ok"] and info["ytdlp"]["ok"]):
+            raise RuntimeError("内置引擎缺失或不可执行")
+
+        root = tempfile.mkdtemp(prefix="ghmdl_engtest_")
+        # 1) aria2：从本地 HTTP 服务下载一个二进制文件（同一引擎也用于 FTP/磁力/BT/Metalink）
+        payload = os.urandom(384 * 1024)
+        with open(os.path.join(root, "sample.bin"), "wb") as f:
+            f.write(payload)
+        seg1 = bytes(range(256)) * 300
+        seg2 = bytes(reversed(range(256))) * 300
+        with open(os.path.join(root, "seg0.ts"), "wb") as f:
+            f.write(seg1)
+        with open(os.path.join(root, "seg1.ts"), "wb") as f:
+            f.write(seg2)
+        with open(os.path.join(root, "stream.m3u8"), "w", encoding="utf-8") as f:
+            f.write("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:0\n"
+                    "#EXTINF:2.0,\nseg0.ts\n#EXTINF:2.0,\nseg1.ts\n#EXT-X-ENDLIST\n")
+
+        class Quiet(http.server.SimpleHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+        httpd = socketserver.TCPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=root))
+        port = httpd.server_address[1]
+        import threading
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        try:
+            out_a = os.path.join(root, "out_aria2")
+            os.makedirs(out_a, exist_ok=True)
+            eng_a = engines.Aria2Engine(f"http://127.0.0.1:{port}/sample.bin", out_a,
+                                        os.path.join(out_a, "sample.bin"), threads=4, mirror_label="aria2")
+            st_a = eng_a.run()
+            got_a = open(eng_a.stats().get("dest") or "", "rb").read() if st_a == "done" else b""
+            log(f"aria2_test status={st_a} size={len(got_a)} err={eng_a.error}")
+            ok_a = st_a == "done" and got_a == payload
+
+            out_y = os.path.join(root, "out_ytdlp")
+            os.makedirs(out_y, exist_ok=True)
+            eng_y = engines.YtDlpEngine(f"http://127.0.0.1:{port}/stream.m3u8", out_y,
+                                        os.path.join(out_y, "video.mp4"))
+            st_y = eng_y.run()
+            dest_y = eng_y.stats().get("dest") or ""
+            got_y = open(dest_y, "rb").read() if st_y == "done" and os.path.isfile(dest_y) else b""
+            log(f"ytdlp_test status={st_y} size={len(got_y)} err={eng_y.error}")
+            ok_y = st_y == "done" and got_y == seg1 + seg2
+            ok = ok_a and ok_y
+        finally:
+            try:
+                httpd.shutdown()
+            except Exception:
+                pass
+        import shutil
+        shutil.rmtree(root, ignore_errors=True)
+    except Exception as e:  # noqa: BLE001
+        import traceback
+        log("EXC " + repr(e) + "\n" + traceback.format_exc())
+    lines.insert(0, "ENGINETEST " + ("OK" if ok else "FAIL"))
+    try:
+        with open(outfile, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines))
+    except Exception:
+        pass
+    return 0 if ok else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if "--version" in argv:
@@ -220,6 +378,8 @@ def main(argv: list[str] | None = None) -> int:
         return run_smoke_test(argv[1] if len(argv) > 1 else None)
     if argv and argv[0] == "--selftest":
         return run_selftest(argv[1], argv[2], argv[3])
+    if argv and argv[0] == "--enginetest":
+        return run_enginetest(argv[1] if len(argv) > 1 else "enginetest.txt")
     from ghmdl.gui import run_gui
 
     return run_gui()
