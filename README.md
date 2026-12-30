@@ -1,22 +1,29 @@
 # GHMirrorDL — 全协议极速下载器（v1.0.2）
 
-> 全协议下载（GitHub Release 页面解析 · HTTP/HTTPS 镜像聚合 · FTP/SFTP · BT 种子 · 磁力 · Metalink · M3U8/HLS · 视频站点 · 迅雷链接）· 13 节点并发测速 + 实时动态调度 + 最高 192 线程 · 拖拽/粘贴链接 · 柔和浅色 GUI
+> 全协议下载（GitHub Release 页面解析 · HTTP/HTTPS 镜像聚合 · FTP/SFTP · BT 种子 · 磁力 · Metalink · M3U8/HLS · 视频站点 · 迅雷链接）· 13 节点并发测速 + 实时动态调度 + 最高 192 线程 · 拖拽/粘贴链接 · 断点续传 · SHA-256 校验
 
-针对 GitHub 直连慢、公共加速节点时快时慢、经常失效的痛点，GHMirrorDL 下载前**并发实测每个候选节点的真实速度与内容合法性**，下载中**按实时吞吐动态调整节点权重**，把分块同时分给多个节点并发拉取；同时内置 aria2c 与 yt-dlp，把常见下载方式统一进同一个界面。
+针对 GitHub 直连慢、公共加速节点时快时慢、经常失效的问题，GHMirrorDL 在下载前**并发实测每个候选节点的真实速度与内容合法性**，下载中**按实时吞吐动态调整节点权重**，把分块同时分给多个节点并发拉取；同时内置 aria2c 与 yt-dlp，把常见下载方式统一处理。
 
 > 风险提示：本软件仅提供下载调度与协议适配，输出仅供学习与效率参考，不能替代人工审核；下载内容合法性与安全性由来源决定，请遵守版权与平台规则。
 
-## v1.0.2 亮点
+## 功能特性（v1.0.2）
 
-- **柔和浅色界面**：低饱和“晨雾蓝灰”主题，非鲜艳、非纯黑白；顶部胶囊导航（下载 / 节点 / 设置），低频功能统一收进设置页；按钮/开关/页面切换/进度条/节点速度条/日志抽屉/Toast 均带缓动动效。
-- **输入即用**：直接输入或粘贴 GitHub Release 地址（`/releases/tag/x`、`/releases/latest`、仓库根地址），自动列出该版本全部文件（名称 + 大小），点行即可下载；支持把链接文字拖进窗口任意位置（`tkinterdnd2`，Windows 另带 `WM_DROPFILES` 文件拖入兜底）。
-- **极速引擎**：13 个镜像候选并发探测；硬件自适应极速档（`CPU 逻辑线程 × 12`，受内存与文件大小约束，最高 192 线程）；每 1.2 秒按实时吞吐 EWMA 重算权重，慢节点/失败节点自动降权，多节点同时聚合；aria2 `split` 上限 32、yt-dlp 32 分片并发。
+- **Release 页面解析**：输入 GitHub Release 或仓库地址，自动解析并列出该版本全部文件（名称 + 大小），选择任意文件即可下载。
+- **链接导入**：支持直接输入、粘贴（`Ctrl+V`）和拖拽链接文字；Windows 下另支持 `WM_DROPFILES` 拖入 `.url` / `.webloc` / `.txt` 等包含链接的文件；带中文上下文的文本也能准确提取链接。
+- **智能镜像选择**：13 个候选节点并发发起 512 KB `Range` 实测（延迟 + 实测速度），校验响应是否为真实文件（拦截返回 HTML 错误页的假节点），按速度排序。
+- **实时动态调度 + 多节点聚合**：每个节点维护吞吐 EWMA，每 1.2 秒重算权重；低于最快节点 15% 或失败 ≥2 次的节点权重归零，单节点权重上限 16；分块同时从多个节点并发拉取，失败自动改派其他节点重试（读取超时 10 秒）。
+- **高并发硬件自适应**：自动线程数 `max(16, CPU 逻辑线程 × 12)`，受内存与文件大小约束，最高 192 线程；分块目标 `文件大小 ÷ (线程数 × 4)`，规整到 256KB–8MB。
+- **全协议引擎**：内置 aria2c 1.37.0（FTP/SFTP/BT 种子/磁力/Metalink，`split` 上限 32、`max-connection-per-server=16`、`bt-max-peers=200`、DHT/LPD、`file-allocation=none`）与 yt-dlp（视频站点/M3U8/HLS/DASH，`--concurrent-fragments 32`）。
+- **断点续传 + 暂停/继续/取消**：HTTP 分块进度原子写入 `.ghmdl.json`，临时文件为 `.ghmdlpart`；aria2 使用 `.aria2` 控制文件；yt-dlp 使用 `.part` 续传。
+- **SHA-256 校验**：可选填写期望摘要（64 位十六进制），所有引擎下载完成后自动校验，不匹配报错且不覆盖最终目标文件。
+- **命令行模式**：`--cli` 支持全部链接类型；另有 `--smoke-test` / `--enginetest` / `--selftest` 自检入口。
+- **单文件 EXE**：Windows x64 单文件绿色版，内置 Python 运行时、aria2c、yt-dlp 与拖拽库，无需安装依赖。
 
 ## 支持的下载方式
 
 | 链接类型 | 识别示例 | 使用引擎 | 说明 |
 | --- | --- | --- | --- |
-| GitHub Release 页面 / 仓库 | `https://github.com/owner/repo/releases/tag/v1.0.2` | Release 解析 + 镜像引擎 | 列出该版本全部附件，点击下载；API 不可用时回退网页 `expanded_assets` 并发抓取 |
+| GitHub Release 页面 / 仓库 | `https://github.com/owner/repo/releases/tag/v1.0.2` | Release 解析 + 镜像引擎 | 列出该版本全部附件，选择后下载；API 不可用时回退网页 `expanded_assets` 并发抓取 |
 | GitHub 文件 | `https://github.com/owner/repo/releases/download/...` | 镜像智能引擎 | 13 节点并发测速，多节点按实时速度权重聚合，最高 192 线程分块 + 断点续传 |
 | 普通 HTTP(S) 直链 | `https://example.com/file.zip` | 镜像智能引擎 | 仅使用直连节点，多线程分块 |
 | FTP / FTPS / SFTP | `ftp://user:pass@host/file.bin` | aria2c（RPC） | 并发连接上限 32（受服务端限制） |
@@ -30,19 +37,19 @@
 
 ## 快速开始
 
-### 方式一：直接运行 EXE（Windows，推荐）
+### 方式一：运行 EXE（Windows，推荐）
 
-1. 到 [Releases](https://github.com/74752iii22/gh-mirror-dl/releases/latest) 下载 `GHMirrorDL.exe` 与 `SHA256SUMS.txt`，用 `Get-FileHash .\GHMirrorDL.exe -Algorithm SHA256` 核对摘要（EXE 已内置 aria2c、yt-dlp 与 tkdnd 拖拽库）。
-2. 双击运行，把任意链接粘贴或拖进输入框；若是 GitHub Release 页面地址，稍等 1–3 秒会出现文件列表，点击文件行或“下载”按钮开始。
-3. 保存目录、硬件自适应/手动线程分块、SHA-256、GitHub Token 与镜像源开关都在右上角 **设置**；节点实时速度与状态在 **节点**。
+1. 到 [Releases](https://github.com/74752iii22/gh-mirror-dl/releases/latest) 下载 `GHMirrorDL.exe` 与 `SHA256SUMS.txt`，用 `Get-FileHash .\GHMirrorDL.exe -Algorithm SHA256` 核对摘要。
+2. 运行 `GHMirrorDL.exe`，粘贴或拖入任意链接；若是 GitHub Release 页面地址，等待 1–3 秒解析出文件列表后选择目标文件下载。
+3. 保存目录、硬件自适应/手动线程分块、SHA-256、GitHub Token 与镜像源开关通过配置文件持久化（见下方「配置文件」）。
 
 ### 方式二：源码运行
 
 ```bash
 # 需要 Python 3.9+（含 tkinter）
-pip install tkinterdnd2          # 可选：拖拽链接文字（源码运行；EXE 已内置）
+pip install tkinterdnd2          # 可选：源码运行时拖拽链接文字（EXE 已内置）
 # 多协议引擎：把 aria2c.exe 与 yt-dlp.exe 放到 vendor/ 目录（或系统 PATH）即可启用；没有也能只用 HTTP/GitHub 镜像下载
-python app.py                    # 启动图形界面
+python app.py                    # 启动程序
 python app.py --cli <url>        # 命令行模式
 ```
 
@@ -74,7 +81,7 @@ python app.py --cli <url> --probe-only              # 只测速不下载（仅 H
 | 初始线程数 | `max(16, CPU 逻辑线程 × 12)`，受内存上限约束：<4GB→24、<8GB→64、<16GB→128、≥16GB→192，最高 192 |
 | 文件大小修正 | <512KB→1；<4MB→≤8；<32MB→≤32；<128MB→≤64；<512MB→≤112 |
 | 分块大小 | `文件大小 ÷ (线程数 × 4)`，规整到 256KB / 512KB / 1MB / 2MB / 4MB / 8MB 档位 |
-| 手动模式 | 在「设置」页关闭「硬件自适应（极速模式）」后可填写线程数（最高 256）与分块大小（MB） |
+| 手动模式 | 关闭 `auto_threads` 后可指定线程数（最高 256）与分块大小（MB） |
 
 > 示例：12 线程 CPU / 32GB 内存下载 1.45GB 文件 → 自动 144 线程、4MB 分块；在 2 线程 / 4GB 的云主机上下载 1.96MB 文件 → 8 线程、0.25MB 分块。
 
@@ -96,7 +103,7 @@ python app.py --cli <url> --probe-only              # 只测速不下载（仅 H
 ### 5. 拖拽与粘贴（`ghmdl/dnd.py`）
 
 - `create_root()` 优先 `TkinterDnD.Tk()`；`setup_drop` 优先 TkDND（注册文件 + 文本拖拽），失败时 Windows 回退 `WM_DROPFILES`（`.url`/`.webloc`/`.txt` 等文件或带链接的文本）；
-- `extract_first_url` 仅匹配 ASCII URL 字符，链接前后带中文或标点也能准确提取；输入框下方有“粘贴”按钮，也支持 `Ctrl+V`。
+- `extract_first_url` 仅匹配 ASCII URL 字符，链接前后带中文或标点也能准确提取；支持 `Ctrl+V` 粘贴与文本链接提取。
 
 ### 6. 多协议引擎（`ghmdl/engines.py`）
 
@@ -127,10 +134,10 @@ python app.py --cli <url> --probe-only              # 只测速不下载（仅 H
 
 ## 常见问题
 
-- **Release 地址解析失败？** 检查仓库/版本是否存在且为公开仓库；未配 Token 时 API 限额 60 次/小时，程序会自动回退网页解析；仍失败可点“刷新”或稍后重试。
-- **拖拽没反应？** EXE 已内置 tkinterdnd2；若系统策略阻止 TkDND，Windows 下可把包含链接的 `.url` / `.txt` 文件拖入窗口兜底；或直接 `Ctrl+V` 粘贴。
-- **所有节点都显示失败？** 检查网络/代理；公共节点偶发集体波动，稍后重试或在设置里保留/启用多几个节点。
-- **速度没有超过 10MB/s？** 软件侧已尽量聚合 13 个节点并拉满连接数，但实际速度受本机带宽、源站限速与节点质量影响，不能保证下限或跑满；请用节点页确认当前可用节点与测速。
+- **Release 地址解析失败？** 检查仓库/版本是否存在且为公开仓库；未配 Token 时 API 限额 60 次/小时，程序会自动回退网页解析；仍失败可稍后重试。
+- **拖拽没反应？** EXE 已内置 tkinterdnd2；若系统策略阻止 TkDND，Windows 下可把包含链接的 `.url` / `.txt` 文件拖入兜底；或直接 `Ctrl+V` 粘贴。
+- **所有节点都显示失败？** 检查网络/代理；公共节点偶发集体波动，稍后重试或在配置中保留/启用多几个节点。
+- **速度没有超过 10MB/s？** 软件侧已尽量聚合 13 个节点并拉满连接数，但实际速度受本机带宽、源站限速与节点质量影响，不能保证下限或跑满；可查看节点测速确认当前可用节点。
 - **磁力链接卡在解析元数据？** 冷门种子缺少 DHT 节点/做种者，属 BT 网络特性。
 - **视频站点解析失败？** yt-dlp 解析规则随站点变动，需等待新版 yt-dlp 并重新构建；付费/登录/DRM 内容无法下载。
 - **提示 SHA-256 不匹配？** 文件内容与期望值不符（链接更新或下载异常），程序不会覆盖最终目标。
@@ -154,7 +161,7 @@ python -m PyInstaller --noconfirm --clean --onefile --windowed --name GHMirrorDL
 
 ```bash
 python tests/test_offline.py          # 离线单测（URL/迅雷解码/镜像过滤/排序/硬件极速档/Release 解析/拖拽提取）
-python app.py --smoke-test out.txt    # GUI 冒烟测试（需 tkinter 可用；离线渲染三页 + Release 卡片 + 日志/Toast）
+python app.py --smoke-test out.txt    # 冒烟测试（需 tkinter 可用；离线校验程序与 Release 数据流程）
 python app.py --enginetest out.txt    # 多引擎自检：本地回环实测 aria2 + yt-dlp（验证打包后的 EXE）
 python app.py --selftest <url> <outdir> <outfile>   # 联网自检：镜像测速 → 多节点聚合下载
 python tests/test_network.py          # 联网自测：测速→暂停/继续→SHA-256→续传
@@ -165,14 +172,9 @@ GitHub Actions 工作流（`.github/workflows/build.yml`）在推送改动到 `g
 ## 目录结构
 
 ```
-app.py                  入口：GUI / --cli / --smoke-test / --selftest / --enginetest
+app.py                  入口：主程序 / --cli / --smoke-test / --selftest / --enginetest
 ghmdl/
-  gui.py                主程序 App：窗口、顶栏胶囊导航、页面容器、事件循环与收尾
-  gui_pages.py          App 页面构建 Mixin（下载页 / 节点页 / 设置页）
-  gui_actions.py        App 动作 Mixin（粘贴/拖拽、Release 解析、下载调度、多引擎、事件轮询）
-  ui_theme.py           柔和浅色主题常量、字体、DPI 缩放与绘图辅助
-  ui_controls.py        自绘控件（按钮/开关/输入框/圆角卡片/缓动进度条/分段导航/Toast/UrlBox）
-  ui_panels.py          复合控件（NodeList / CollapsibleLog / AssetList / ScrollFrame）
+  gui.py / gui_pages.py / gui_actions.py   程序入口编排与事件循环（粘贴/拖拽、Release 解析、下载调度、多引擎、事件轮询）
   release.py            GitHub Release / 仓库地址解析（REST API + HTML 并发回退）
   dnd.py                拖拽与剪贴板链接提取（tkinterdnd2 优先 + Windows WM_DROPFILES 兜底）
   engine.py             多线程分块下载引擎（实时动态调度/多节点聚合/续传/暂停/切换/校验）
@@ -180,9 +182,9 @@ ghmdl/
   mirrors.py            13 个候选节点、URL 处理、并发测速
   hardware.py           软硬件探测与极速线程/分块策略
   config.py             配置读写（自动合并新增默认镜像）
+  ui_theme.py / ui_controls.py / ui_panels.py   程序运行所需的基础绘制与组件模块
 vendor/                 构建时下载的 aria2c.exe / yt-dlp.exe（不提交，CI 自动获取并打包）
 tools/make_icon.py      图标生成（pillow）
-tools/screenshot_demo.py 界面截图脚本（开发用）
 tests/test_network.py   联网自测
 tests/test_offline.py   离线单测
 RELEASE_NOTES.md        发行说明（发布流水线读取并写入 Release 正文）
