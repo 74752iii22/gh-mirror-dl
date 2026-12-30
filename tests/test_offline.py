@@ -14,6 +14,7 @@ from ghmdl import hardware  # noqa: E402
 from ghmdl.mirrors import (  # noqa: E402
     ProbeResult, build_mirror_url, filename_from_url, normalize_url, pick_total, rank_results,
 )
+from ghmdl import engines  # noqa: E402
 
 
 def test_url():
@@ -48,7 +49,7 @@ def test_rank_and_total():
 
 def test_plan():
     p = hardware.recommend_plan(1453978746)
-    assert p["threads"] > 16 and p["chunk_size"] in (1 << 20, 2 << 20, 4 << 20, 8 << 20)
+    assert p["threads"] > 16 and p["chunk_size"] in (1 << 20, 2 << 20, 3 << 20, 4 << 20, 8 << 20)
     small = hardware.recommend_plan(2000)
     assert small["threads"] == 1 and small["chunk_size"] == 2000
     manual = hardware.recommend_plan(100 << 20, threads=32, chunk_mb=1.5)
@@ -57,8 +58,45 @@ def test_plan():
     assert unknown["chunk_size"] == 2 * 1024 * 1024
 
 
+def test_engines_detect():
+    import base64
+
+    # 迅雷专链解码
+    th = "thunder://" + base64.b64encode(b"AAhttps://example.com/a.zipZZ").decode()
+    assert engines.decode_thunder(th) == "https://example.com/a.zip"
+    assert engines.resolve_input(th)[:2] == ("https://example.com/a.zip", "http")
+    assert engines.decode_thunder("thunder://@@@") == ""
+    assert engines.resolve_input("thunder://@@@")[2] == "thunder"
+    # 各类链接识别
+    assert engines.resolve_input("magnet:?xt=urn:btih:" + "a" * 40)[1] == "magnet"
+    assert engines.resolve_input("magnet:?bad")[0] == ""
+    assert engines.resolve_input("ftp://user:pass@example.com/a.bin")[1] == "ftp"
+    assert engines.resolve_input("sftp://example.com/a.bin")[1] == "ftp"
+    assert engines.resolve_input("https://github.com/a/b/releases/download/v1/x.zip")[1] == "http"
+    assert engines.resolve_input("https://example.com/a.torrent")[1] == "torrent"
+    assert engines.resolve_input("https://example.com/a.meta4")[1] == "metalink"
+    assert engines.resolve_input("https://www.bilibili.com/video/BV1xx411c7mD")[1] == "ytdlp"
+    assert engines.resolve_input("https://example.com/live/index.m3u8?t=1")[1] == "ytdlp"
+    assert engines.resolve_input("ed2k://|file|a|1|abc|/")[1] == "ed2k"
+    assert engines.resolve_input("   ")[0] == ""
+    assert engines.resolve_input("http://")[0] == ""
+    assert engines.resolve_input("ftp://")[2] == "ftp"
+    # 镜像过滤：GitHub 用全部节点，其他直链仅用 {url} 直连模板
+    cfgs = [
+        {"name": "直连", "template": "{url}", "enabled": True},
+        {"name": "镜像A", "template": "https://m.example/{url}", "enabled": True},
+    ]
+    assert len(engines.filter_mirrors_for_url("https://github.com/a/b/x.zip", cfgs)) == 2
+    assert [m["name"] for m in engines.filter_mirrors_for_url("https://example.com/x.bin", cfgs)] == ["直连"]
+    # 占位名
+    assert engines.suggest_name("magnet:?xt=urn:btih:ABCDEF0123456789", "magnet").startswith("magnet-abcdef01")
+    assert engines.kind_label("ytdlp").startswith("yt-dlp")
+    assert engines.kind_label("magnet").startswith("aria2")
+
+
 if __name__ == "__main__":
     test_url()
     test_rank_and_total()
     test_plan()
+    test_engines_detect()
     print("ALL OFFLINE TESTS PASSED")

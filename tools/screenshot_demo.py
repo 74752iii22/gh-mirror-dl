@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""生成界面演示截图 docs/screenshot.png（本地开发用，非运行时依赖）。"""
+"""生成界面演示截图 docs/screenshot*.png（本地开发用，非运行时依赖）。"""
 from __future__ import annotations
 
 import os
@@ -12,24 +12,49 @@ if ROOT not in sys.path:
 
 import tkinter as tk  # noqa: E402
 
-from ghmdl import gui  # noqa: E402
-from ghmdl.gui import App, enable_dpi_awareness  # noqa: E402
+from ghmdl.gui import ACCENT, App, enable_dpi_awareness  # noqa: E402
 from ghmdl.mirrors import ProbeResult  # noqa: E402
+
+URL = "https://github.com/RoutineMiku/apkstart/releases/download/v0.6.7/ApkStart-0.6.7-Setup.exe"
+TOTAL = 1453978746
+
+
+def grab(root: tk.Tk, out: str):
+    root.attributes("-topmost", True)
+    root.lift()
+    root.focus_force()
+    root.update_idletasks()
+    root.update()
+    time.sleep(0.45)
+    root.update()
+    try:
+        from PIL import ImageGrab
+
+        x, y = root.winfo_rootx(), root.winfo_rooty()
+        w, h = root.winfo_width(), root.winfo_height()
+        img = ImageGrab.grab(bbox=(x, y, x + w, y + h))
+        img.save(out)
+        print("screenshot saved:", out, img.size)
+    except Exception as e:  # noqa: BLE001
+        print("screenshot failed:", e)
 
 
 def main():
     enable_dpi_awareness()
     root = tk.Tk()
     app = App(root)
-    app.url_var.set("https://github.com/RoutineMiku/apkstart/releases/download/v0.6.7/ApkStart-0.6.7-Setup.exe")
+    root.update()
+    app.url_var.set(URL)
     app.dir_var.set(r"E:\Downloads")
     root.update()
+    docs = os.path.join(ROOT, "docs")
+    os.makedirs(docs, exist_ok=True)
+    grab(root, os.path.join(docs, "screenshot_idle.png"))
 
-    total = 1453978746
     samples = [
-        ProbeResult(name="gh.monlor.com", template="", ok=True, ranged=True, latency_ms=182, speed_bps=5.4 * 1024 * 1024, total=total),
-        ProbeResult(name="GitHub 直连", template="", ok=True, ranged=True, latency_ms=1460, speed_bps=32 * 1024, total=total),
-        ProbeResult(name="ghproxy.cfd", template="", ok=True, ranged=True, latency_ms=420, speed_bps=1.2 * 1024 * 1024, total=total),
+        ProbeResult(name="gh.monlor.com", template="", ok=True, ranged=True, latency_ms=182, speed_bps=5.4 * 1024 * 1024, total=TOTAL),
+        ProbeResult(name="GitHub 直连", template="", ok=True, ranged=True, latency_ms=1460, speed_bps=32 * 1024, total=TOTAL),
+        ProbeResult(name="ghproxy.cfd", template="", ok=True, ranged=True, latency_ms=420, speed_bps=1.2 * 1024 * 1024, total=TOTAL),
         ProbeResult(name="gh-proxy.com", template="", ok=False, error="连接超时"),
         ProbeResult(name="gh-proxy.org", template="", ok=False, error="未收到任何数据"),
         ProbeResult(name="ghproxy.net", template="", ok=False, error="连接超时"),
@@ -41,18 +66,32 @@ def main():
     for s in samples:
         app._update_probe_row(s)
     ranked = sorted([s for s in samples if s.ok], key=lambda x: x.speed_bps, reverse=True) + [s for s in samples if not s.ok]
-    app._apply_ranking(ranked, total)
-    app.best_label.configure(text="最快节点：gh.monlor.com · 5.40 MB/s")
+    app._apply_ranking(ranked, TOTAL)
+    root.update()
+
+    # 让节点列表动画直接落到终点，便于截图
+    nl = app.node_list
+    for it in nl.items:
+        nl._bars[it["name"]] = (min(1.0, it["speed_bps"] / nl.max_speed) if it["state"] == "ok" else 0.0)
+    nl._flash.clear()
+    nl.redraw()
+
+    # ---- 下载页：模拟正在下载 61.2% ----
     app.phase = "downloading"
     app._update_buttons()
-    app._set_status("正在下载 · ApkStart-0.6.7-Setup.exe", gui.ACCENT)
-    app.pbar.configure(value=612)
+    app.file_var.set("ApkStart-0.6.7-Setup.exe · 1.35 GB")
+    app._set_status("正在下载 · ApkStart-0.6.7-Setup.exe", ACCENT)
+    app.progress.set_phase("downloading")
+    app.progress.value = 61.2
+    app.progress._target = 61.2
+    app.progress._shimmer = 0.42
+    app.progress.redraw()
     app.percent_var.set("61.2%")
-    app.stat_done.set("已下载 830.11 MB / 1.35 GB")
-    app.stat_speed.set("速度 7.86 MB/s")
-    app.stat_eta.set("剩余 01:09")
-    app.stat_active.set("活动线程 72/72")
-    app.stat_mirror.set("节点 gh.monlor.com")
+    app.stat_speed.set("7.86 MB/s")
+    app.stat_done.set("830.11 MB / 1.35 GB")
+    app.stat_eta.set("01:09")
+    app.stat_active.set("72 / 72")
+    app.stat_mirror.set("gh.monlor.com")
     for line in [
         "[23:10:02] 新任务：https://github.com/RoutineMiku/apkstart/releases/download/v0.6.7/ApkStart-0.6.7-Setup.exe",
         "[23:10:02] 并发探测 10 个候选节点（512 KB 测速 + 内容合法性校验）…",
@@ -67,23 +106,36 @@ def main():
         "[23:11:10] 正在下载… 61.2% · 7.86 MB/s · 活动线程 72/72",
     ]:
         app._append_log(line)
-    root.update_idletasks()
+    # 展开日志并直接定位到终态
+    app.log_panel.toggle(expand=True)
+    for _ in range(50):
+        root.update()
+        time.sleep(0.01)
+    app.log_panel.expanded = True
+    app.log_panel._frac = 1.0
+    app.log_panel.toggle_lbl.configure(text="收起")
+    app.log_panel._apply_height()
     root.update()
-    time.sleep(0.5)
+    time.sleep(0.15)
     root.update()
 
-    out = os.path.join(ROOT, "docs", "screenshot.png")
-    os.makedirs(os.path.dirname(out), exist_ok=True)
-    try:
-        from PIL import ImageGrab
+    grab(root, os.path.join(docs, "screenshot.png"))
 
-        x, y = root.winfo_rootx(), root.winfo_rooty()
-        w, h = root.winfo_width(), root.winfo_height()
-        img = ImageGrab.grab(bbox=(x, y, x + w, y + h))
-        img.save(out)
-        print("screenshot saved:", out, img.size)
-    except Exception as e:  # noqa: BLE001
-        print("screenshot failed:", e)
+    # ---- 镜像节点页 ----
+    app._show_page("nodes", animate=False)
+    # 节点页截图时让「重新测速」处于可用状态（正式运行时下载中会禁用）
+    app.phase = "idle"
+    app._update_buttons()
+    root.update()
+    time.sleep(0.15)
+    grab(root, os.path.join(docs, "screenshot_nodes.png"))
+
+    # ---- 设置页 ----
+    app._show_page("settings", animate=False)
+    root.update()
+    time.sleep(0.15)
+    grab(root, os.path.join(docs, "screenshot_settings.png"))
+
     root.destroy()
 
 
