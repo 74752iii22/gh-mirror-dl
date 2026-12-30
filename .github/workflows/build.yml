@@ -7,6 +7,8 @@ on:
     paths:
       - ".github/workflows/build.yml"
       - "ghmdl/__init__.py"
+      - "ghmdl/*.py"
+      - "tests/*.py"
       - "RELEASE_NOTES.md"
     tags:
       - "v*"
@@ -31,6 +33,21 @@ jobs:
       - name: Install build deps
         run: python -m pip install --upgrade pip pyinstaller pillow
 
+      - name: Fetch bundled engines (aria2c + yt-dlp)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force vendor | Out-Null
+          Invoke-WebRequest -Uri "https://github.com/aria2/aria2/releases/download/release-1.37.0/aria2-1.37.0-win-64bit-build1.zip" -OutFile aria2.zip
+          Expand-Archive aria2.zip -DestinationPath aria2tmp -Force
+          $a = Get-ChildItem aria2tmp -Recurse -Filter aria2c.exe | Select-Object -First 1
+          if (-not $a) { throw "aria2c.exe not found in archive" }
+          Copy-Item $a.FullName vendor\aria2c.exe -Force
+          Invoke-WebRequest -Uri "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe" -OutFile vendor\yt-dlp.exe
+          & vendor\aria2c.exe --version | Select-Object -First 1
+          & vendor\yt-dlp.exe --version
+          Get-ChildItem vendor | Select-Object Name, Length
+
       - name: Offline unit tests
         run: python tests/test_offline.py
 
@@ -41,10 +58,12 @@ jobs:
         run: >
           python -m PyInstaller --noconfirm --clean --onefile --windowed
           --name GHMirrorDL --add-data "assets/icon.ico;assets"
+          --add-binary "vendor/aria2c.exe;vendor"
+          --add-binary "vendor/yt-dlp.exe;vendor"
           --icon "assets/icon.ico"
           --hidden-import ghmdl.gui --hidden-import ghmdl.engine
-          --hidden-import ghmdl.mirrors --hidden-import ghmdl.hardware
-          --hidden-import ghmdl.config app.py
+          --hidden-import ghmdl.engines --hidden-import ghmdl.mirrors
+          --hidden-import ghmdl.hardware --hidden-import ghmdl.config app.py
 
       - name: Smoke test EXE (GUI boots and renders)
         shell: pwsh
@@ -54,6 +73,15 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "EXE smoke test failed: exit $($p.ExitCode)" }
           Get-Content smoke.txt
           if (-not (Select-String -Path smoke.txt -Pattern "SMOKE OK" -Quiet)) { throw "smoke.txt does not contain SMOKE OK" }
+
+      - name: Engine test EXE (bundled aria2c + yt-dlp, loopback only)
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "dist\GHMirrorDL.exe" -ArgumentList "--enginetest","enginetest.txt" -PassThru
+          if (-not $p.WaitForExit(180000)) { try { $p.Kill() } catch {}; throw "EXE engine test timed out" }
+          if ($p.ExitCode -ne 0) { throw "EXE engine test failed: exit $($p.ExitCode)" }
+          Get-Content enginetest.txt
+          if (-not (Select-String -Path enginetest.txt -Pattern "ENGINETEST OK" -Quiet)) { throw "enginetest.txt does not contain ENGINETEST OK" }
 
       - name: Write SHA256SUMS.txt
         shell: pwsh
