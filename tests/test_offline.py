@@ -49,7 +49,7 @@ def test_rank_and_total():
 
 def test_plan():
     p = hardware.recommend_plan(1453978746)
-    assert p["threads"] > 16 and p["chunk_size"] in (1 << 20, 2 << 20, 3 << 20, 4 << 20, 8 << 20)
+    assert p["threads"] > 16 and p["chunk_size"] in (1 << 20, 2 << 20, 4 << 20, 8 << 20)
     small = hardware.recommend_plan(2000)
     assert small["threads"] == 1 and small["chunk_size"] == 2000
     manual = hardware.recommend_plan(100 << 20, threads=32, chunk_mb=1.5)
