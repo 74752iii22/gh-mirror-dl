@@ -9,6 +9,7 @@ on:
 permissions:
   contents: write
   actions: write
+  pull-requests: write
 
 jobs:
   sync:
@@ -18,22 +19,17 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Apply v1.0.2 bundle and commit
+      - name: Apply v1.0.2 bundle and push release branch
         shell: bash
         run: |
           fail() { echo "::error title=SYNC_FAIL::$1"; exit 1; }
           URL="https://aka.doubaocdn.com/s/y6vUETpFSj"
           code=$(curl -sS -L -A "Mozilla/5.0" --max-time 45 -w "%{http_code}" -o /tmp/bundle.zip "$URL" || true)
-          size=$(stat -c%s /tmp/bundle.zip 2>/dev/null || echo 0)
-          echo "download http=$code size=$size"
-          head -c 200 /tmp/bundle.zip | xxd | head -n 3 || true
-          [ "$code" = "200" ] || fail "bundle download http=$code size=$size"
-          python3 - <<'PY' || fail "bundle is not a valid zip or extraction failed"
+          [ "$code" = "200" ] || fail "bundle download http=$code"
+          python3 - <<'PY' || fail "bundle extraction failed"
           import zipfile
           with zipfile.ZipFile('/tmp/bundle.zip') as z:
-              names = z.namelist()
-              print('bundle entries', len(names))
-              if len(names) < 20:
+              if len(z.namelist()) < 20:
                   raise SystemExit(2)
               z.extractall('.')
           PY
@@ -42,14 +38,21 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
           git commit -m "release: GHMirrorDL v1.0.2 (soft light UI, Release parser + DnD, extreme speed engine)" || fail "git commit failed"
-          git push origin HEAD:main || fail "git push failed"
+          if ! git push origin HEAD:refs/heads/v1.0.2-release --force > /tmp/push.log 2>&1; then
+            echo "::error title=SYNC_FAIL::branch push failed: $(tail -n 5 /tmp/push.log | tr '\n' ' ' | cut -c1-500)"
+            exit 1
+          fi
+          echo "pushed branch v1.0.2-release at $(git rev-parse HEAD)"
 
-      - name: Trigger Windows build
+      - name: Open pull request
         if: success()
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if ! gh workflow run build.yml --ref main -R "${{ github.repository }}"; then echo "::error title=TRIGGER_FAIL::gh workflow run failed"; exit 1; fi
-          sleep 3
-          gh run list --workflow build.yml --limit 3 -R "${{ github.repository }}"
+          if ! gh pr create -R "${{ github.repository }}" --base main --head v1.0.2-release --title "Release v1.0.2: 柔和浅色界面 + Release 解析/拖拽 + 极速动态调度" --body-file RELEASE_NOTES.md > /tmp/pr.log 2>&1; then
+            echo "::error title=PR_FAIL::$(tail -n 4 /tmp/pr.log | tr '\n' ' ' | cut -c1-500)"
+            cat /tmp/pr.log || true
+            exit 1
+          fi
+          cat /tmp/pr.log
