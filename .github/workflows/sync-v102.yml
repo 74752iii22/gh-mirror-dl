@@ -8,7 +8,6 @@ on:
 
 permissions:
   contents: write
-  actions: write
   pull-requests: write
 
 jobs:
@@ -19,20 +18,19 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Apply v1.0.2 bundle and push release branch
+      - name: Apply v1.0.2 source bundle and push release branch
         shell: bash
         run: |
           fail() { echo "::error title=SYNC_FAIL::$1"; exit 1; }
           ok=0
-          for URL in "https://envs.sh/oY4JX5jx.zip" "https://aka.doubaocdn.com/s/y6vUETpFSj"; do
+          for URL in "https://envs.sh/LS2a9m0m.zip" "https://aka.doubaocdn.com/s/y6vUETpFSj"; do
             code=$(curl -sS -L --retry 2 --retry-all-errors -A "Mozilla/5.0" --max-time 45 -o /tmp/bundle.zip -w "%{http_code}" "$URL" || true)
             size=$(stat -c%s /tmp/bundle.zip 2>/dev/null || echo 0)
             echo "download $URL http=$code size=$size"
-            if [ "$code" = "200" ] && python3 -c "import zipfile; z=zipfile.ZipFile('/tmp/bundle.zip'); assert len(z.namelist())>=20"; then ok=1; break; fi
+            if [ "$code" = "200" ] && python3 -c "import zipfile; z=zipfile.ZipFile('/tmp/bundle.zip'); n=z.namelist(); assert len(n)>=20 and not any(x.startswith('.github/') for x in n)"; then ok=1; break; fi
           done
           [ "$ok" = "1" ] || fail "all bundle mirrors failed (last http=$code size=$size)"
           python3 -c "import zipfile; zipfile.ZipFile('/tmp/bundle.zip').extractall('.')" || fail "extract failed"
-          rm -f .github/workflows/sync-v102.yml
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
