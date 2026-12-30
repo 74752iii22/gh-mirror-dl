@@ -78,6 +78,8 @@ class DownloadEngine:
         self._failed = False
         self._fail_reason = ""
         self._shift_log: str | None = None
+        self._mirror_weights: list[int] = []
+        self._rr_counter = 0
 
     # ------------------------------------------------------------------ 日志/统计
     def log(self, msg: str) -> None:
@@ -189,10 +191,50 @@ class DownloadEngine:
             except OSError:
                 pass
 
-    def _pick_mirror(self, attempt: int) -> ProbeResult:
+    def _recompute_weights(self) -> None:
+        """按实测速度给节点分配整数权重：速度快的节点分到更多分块（多节点并发聚合跑满带宽），
+        明显偏慢或连续失败的节点权重置 0（不再首轮分配，仅作重试兜底）。"""
+        if not self._ranged:
+            self._mirror_weights = []
+            return
+        fastest = max(r.speed_bps for r in self._ranged)
+        fastest = max(1.0, fastest)
+        floor = fastest * 0.2
+        eligible = [max(1.0, r.speed_bps) for r in self._ranged
+                    if r.speed_bps >= floor and self._mirror_fails.get(r.name, 0) < 3]
+        base = min(eligible) if eligible else fastest
+        weights: list[int] = []
+        for r in self._ranged:
+            fails = self._mirror_fails.get(r.name, 0)
+            if len(self._ranged) > 1 and (fails >= 3 or r.speed_bps < floor):
+                weights.append(0)
+            else:
+                weights.append(max(1, min(12, int(round(max(1.0, r.speed_bps) / base)))))
+        if sum(weights) == 0:
+            best = max(range(len(self._ranged)), key=lambda i: self._ranged[i].speed_bps)
+            weights[best] = 1
+        self._mirror_weights = weights
+
+    def _pick_mirror(self, attempt: int, exclude: str | None = None) -> ProbeResult:
+        """attempt=0 时按速度权重轮询分配（多节点并发）；重试时优先轮换到其他节点。"""
         with self._lock:
-            n = len(self._ranged)
-            return self._ranged[attempt % n]
+            if not self._ranged:
+                raise RuntimeError("没有可用节点")
+            if len(self._mirror_weights) != len(self._ranged):
+                self._recompute_weights()
+            pairs = list(zip(self._ranged, self._mirror_weights))
+            active = [(m, w) for m, w in pairs if w > 0] or pairs
+            pool = [(m, w) for m, w in active if m.name != exclude] or active
+            if attempt == 0:
+                total_w = sum(w for _, w in pool)
+                x = self._rr_counter % max(1, total_w)
+                self._rr_counter += 1
+                for m, w in pool:
+                    x -= w
+                    if x < 0:
+                        return m
+                return pool[-1][0]
+            return pool[attempt % len(pool)][0]
 
     def _record_mirror_fail(self, name: str) -> None:
         msg = None
@@ -205,6 +247,7 @@ class DownloadEngine:
                 self._ranged.append(bad)
                 self._mirror_fails[name] = 0
                 msg = f"主节点 {name} 连续失败，自动切换首选节点为 {self._ranged[0].name}"
+            self._recompute_weights()
         if msg:
             self.log(msg)
 
@@ -220,7 +263,7 @@ class DownloadEngine:
             full,
             headers={"User-Agent": UA, "Range": f"bytes={start}-{end}", "Accept": "*/*"},
         )
-        r = urlopen_auto(req, timeout=25.0)
+        r = urlopen_auto(req, timeout=10.0)
         try:
             status = getattr(r, "status", None) or r.getcode()
             if status != 206:
@@ -252,7 +295,8 @@ class DownloadEngine:
             except Exception:
                 pass
         with self._lock:
-            self.used_mirror = mirror.name
+            if len(self._ranged) == 1:
+                self.used_mirror = mirror.name
 
     def _chunk_worker(self, q: "queue.Queue[int]", chunks: list[tuple[int, int]]) -> None:
         fh = open(self.work, "r+b")
@@ -271,15 +315,18 @@ class DownloadEngine:
                 ok = False
                 was_paused = False
                 max_attempts = max(6, len(self._ranged) * 2)
+                last_fail_name: str | None = None
                 for attempt in range(max_attempts):
                     if self._stop.is_set() or self._pause.is_set():
                         was_paused = self._pause.is_set()
                         break
-                    m = self._pick_mirror(attempt)
+                    m = self._pick_mirror(attempt, exclude=last_fail_name)
                     acct["got"] = 0
                     try:
                         self._fetch_chunk(fh, m, start, end, acct)
                         ok = True
+                        with self._lock:
+                            self._mirror_fails[m.name] = 0
                         break
                     except _Paused:
                         self._rollback(acct["got"])
@@ -290,6 +337,7 @@ class DownloadEngine:
                         break
                     except Exception as e:  # noqa: BLE001
                         self._rollback(acct["got"])
+                        last_fail_name = m.name
                         self._record_mirror_fail(m.name)
                         self.log(f"分块 #{idx + 1} 经 {m.name} 失败：{_short(e)}（第 {attempt + 1} 次尝试）")
                         if attempt + 1 >= len(self._ranged) and attempt >= 1:
@@ -349,11 +397,26 @@ class DownloadEngine:
 
         with self._lock:
             self.status = "running"
+            self._recompute_weights()
+            weights = list(zip(self._ranged, self._mirror_weights))
         self.used_mirror = self._ranged[0].name
-        self.log(
-            f"分块模式：{self.chunk_count} 块 × {self.chunk_size / 1024 / 1024:.2f} MB，"
-            f"{nthreads} 线程，首选节点 {self._ranged[0].name}（{self._ranged[0].speed_text}）"
-        )
+        if len(self._ranged) > 1:
+            active_pairs = [(m, w) for m, w in weights if w > 0]
+            idle = [m.name for m, w in weights if w <= 0]
+            agg_n = len(active_pairs)
+            if agg_n > 1:
+                self.used_mirror = f"多节点聚合 ×{agg_n}"
+            weight_txt = "、".join(f"{m.name}×{w}" for m, w in active_pairs)
+            extra = f"；低速/失败节点暂不首轮分配：{'、'.join(idle)}" if idle else ""
+            self.log(
+                f"分块模式：{self.chunk_count} 块 × {self.chunk_size / 1024 / 1024:.2f} MB，"
+                f"{nthreads} 线程，{len(active_pairs)} 个节点按测速权重并发聚合：{weight_txt}{extra}"
+            )
+        else:
+            self.log(
+                f"分块模式：{self.chunk_count} 块 × {self.chunk_size / 1024 / 1024:.2f} MB，"
+                f"{nthreads} 线程，首选节点 {self._ranged[0].name}（{self._ranged[0].speed_text}）"
+            )
 
         if pending == 0:
             # 已全部完成，直接进入校验
