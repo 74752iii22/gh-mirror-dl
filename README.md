@@ -19,7 +19,7 @@
 
 ### 方式一：直接运行 EXE（Windows，推荐）
 
-1. 下载 `GHMirrorDL.exe`（仓库 Releases 或本地构建的 `dist/GHMirrorDL.exe`）。
+1. 到 [Releases](https://github.com/74752iii22/gh-mirror-dl/releases/latest) 下载 `GHMirrorDL.exe` 与 `SHA256SUMS.txt`（或使用本地构建的 `dist/GHMirrorDL.exe`），可用 `Get-FileHash .\GHMirrorDL.exe -Algorithm SHA256` 核对摘要。
 2. 双击运行，粘贴 GitHub 下载链接（例如 `https://github.com/owner/repo/releases/download/vX.Y.Z/file.zip`），点击 **开始下载**。
 3. 程序会自动测速所有候选节点 → 选出最快节点 → 自动计算线程/分块 → 显示实时速度、进度与剩余时间。
 
@@ -125,7 +125,7 @@ python app.py --smoke-test out.txt   # GUI 冒烟测试（需 tkinter 可用）
 python tests/test_network.py         # 联网自测：测速→暂停/继续→SHA-256→续传
 ```
 
-仓库附带的 GitHub Actions 工作流（`.github/workflows/build.yml`）会在推送 `v*` 标签或手动触发时自动构建 Windows EXE 并上传产物/Release。
+GitHub Actions 工作流（`.github/workflows/build.yml`）会在以下时机自动构建并发布：向 `main` 推送且改动涉及 `ghmdl/__init__.py`（版本号）、`RELEASE_NOTES.md` 或工作流本身；推送 `v*` 标签；或手动触发。流程为：离线单测 → 生成图标 → PyInstaller 打包单文件 EXE → 对 EXE 执行 `--smoke-test` GUI 冒烟测试 → 生成 `SHA256SUMS.txt` → 创建/更新 `v<版本号>` GitHub Release 并上传 `GHMirrorDL.exe` 与 `SHA256SUMS.txt`。
 
 ## 目录结构
 
@@ -141,6 +141,7 @@ tools/make_icon.py      图标生成（pillow）
 tools/screenshot_demo.py 界面截图脚本（开发用）
 tests/test_network.py   联网自测
 tests/test_offline.py   离线单测
+RELEASE_NOTES.md        发行说明（发布流水线读取并写入 Release 正文）
 ```
 
 ## 风险提示与免责声明

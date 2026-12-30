@@ -1,13 +1,22 @@
-name: Build Windows EXE
+name: Build & Release Windows EXE
 
 on:
   workflow_dispatch:
   push:
+    branches: [main]
+    paths:
+      - ".github/workflows/build.yml"
+      - "ghmdl/__init__.py"
+      - "RELEASE_NOTES.md"
     tags:
       - "v*"
 
 permissions:
   contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build-windows:
@@ -20,7 +29,10 @@ jobs:
           python-version: "3.12"
 
       - name: Install build deps
-        run: python -m pip install pyinstaller pillow
+        run: python -m pip install --upgrade pip pyinstaller pillow
+
+      - name: Offline unit tests
+        run: python tests/test_offline.py
 
       - name: Generate icon
         run: python tools/make_icon.py
@@ -34,14 +46,65 @@ jobs:
           --hidden-import ghmdl.mirrors --hidden-import ghmdl.hardware
           --hidden-import ghmdl.config app.py
 
+      - name: Smoke test EXE (GUI boots and renders)
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "dist\GHMirrorDL.exe" -ArgumentList "--smoke-test","smoke.txt" -PassThru
+          if (-not $p.WaitForExit(120000)) { try { $p.Kill() } catch {}; throw "EXE smoke test timed out" }
+          if ($p.ExitCode -ne 0) { throw "EXE smoke test failed: exit $($p.ExitCode)" }
+          Get-Content smoke.txt
+          if (-not (Select-String -Path smoke.txt -Pattern "SMOKE OK" -Quiet)) { throw "smoke.txt does not contain SMOKE OK" }
+
+      - name: Write SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash "dist\GHMirrorDL.exe" -Algorithm SHA256).Hash.ToLower()
+          "$hash  GHMirrorDL.exe" | Out-File -FilePath "dist\SHA256SUMS.txt" -Encoding ascii
+          Get-Content "dist\SHA256SUMS.txt"
+
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: GHMirrorDL-windows-x64
-          path: dist/GHMirrorDL.exe
+          path: |
+            dist/GHMirrorDL.exe
+            dist/SHA256SUMS.txt
 
-      - name: Attach to GitHub Release (tag builds)
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: dist/GHMirrorDL.exe
+      - name: Resolve release tag
+        id: tag
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF -like "refs/tags/*") {
+            $tag = $env:GITHUB_REF.Substring(10)
+          } else {
+            $ver = python -c "import ghmdl,sys; sys.stdout.write(ghmdl.__version__)"
+            if ($LASTEXITCODE -ne 0 -or -not $ver) { throw "cannot read version from ghmdl/__init__.py" }
+            $tag = "v$ver"
+          }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Release tag: $tag"
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "$env:tag"
+          $repo = "${{ github.repository }}"
+          $notes = "RELEASE_NOTES.md"
+          $files = @("dist/GHMirrorDL.exe", "dist/SHA256SUMS.txt")
+          $ErrorActionPreference = 'Continue'
+          $existing = gh release view $tag --repo $repo --json tagName 2>$null
+          $exists = ($LASTEXITCODE -eq 0 -and $existing)
+          $ErrorActionPreference = 'Stop'
+          if ($exists) {
+            Write-Host "Release $tag exists, uploading assets (clobber)..."
+            gh release upload $tag @files --clobber --repo $repo
+            if ($LASTEXITCODE -ne 0) { throw "gh release upload failed" }
+            if (Test-Path $notes) { gh release edit $tag --notes-file $notes --repo $repo }
+          } else {
+            Write-Host "Creating release $tag ..."
+            gh release create $tag @files --repo $repo --title "GHMirrorDL $tag" --notes-file $notes --target "${{ github.sha }}" --latest
+            if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
+          }
+          gh release view $tag --repo $repo
