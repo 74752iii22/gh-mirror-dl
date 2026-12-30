@@ -14,7 +14,7 @@ from ghmdl import hardware  # noqa: E402
 from ghmdl.mirrors import (  # noqa: E402
     ProbeResult, build_mirror_url, filename_from_url, normalize_url, pick_total, rank_results,
 )
-from ghmdl import engines  # noqa: E402
+from ghmdl import engines, release, dnd  # noqa: E402
 
 
 def test_url():
@@ -56,6 +56,65 @@ def test_plan():
     assert manual["threads"] == 32 and manual["chunk_size"] == int(1.5 * 1024 * 1024)
     unknown = hardware.recommend_plan(None)
     assert unknown["chunk_size"] == 2 * 1024 * 1024
+    # v1.0.2 极速策略：大文件自动线程数显著提高（模拟 8 线程 CPU + 16GB 内存以上 → 96 线程）
+    big = hardware.recommend_plan(1500 * 1024 * 1024, threads=None, chunk_mb=None)
+    assert big["threads"] >= 16
+    assert 256 * 1024 <= big["chunk_size"] <= 8 * 1024 * 1024
+    tiny = hardware.recommend_plan(100, threads=None, chunk_mb=None)
+    assert tiny["threads"] == 1 and tiny["chunk_size"] == 100
+
+
+def test_release_parse():
+    u = "https://github.com/74752iii22/gh-mirror-dl/releases/tag/v1.0.2"
+    info = release.parse_release_url(u)
+    assert info == {"owner": "74752iii22", "repo": "gh-mirror-dl", "tag": "v1.0.2"}
+    assert release.parse_release_url("https://github.com/a/b/releases/latest") == {"owner": "a", "repo": "b", "tag": ""}
+    assert release.parse_release_url("https://github.com/a/b/releases") == {"owner": "a", "repo": "b", "tag": ""}
+    assert release.parse_release_url("https://github.com/a/b") == {"owner": "a", "repo": "b", "tag": ""}
+    assert release.parse_release_url("github.com/a/b/releases/tag/v1") == {"owner": "a", "repo": "b", "tag": "v1"}
+    # 直接文件链接不应被当成 Release 页面
+    assert release.parse_release_url("https://github.com/a/b/releases/download/v1/x.zip") is None
+    assert release.parse_release_url("https://example.com/a/b/releases/tag/v1") is None
+    assert release.parse_release_url("magnet:?xt=urn:btih:" + "a" * 40) is None
+    assert release.parse_release_url("") is None
+    assert release.parse_release_url("https://github.com/onlyowner") is None
+    assert release.parse_release_url("https://github.com/a/b/issues/1") is None
+    # 资产列表 HTML 解析
+    html = (
+        '<a href="/74752iii22/gh-mirror-dl/releases/download/v1.0.2/GHMirrorDL.exe" rel="nofollow">'
+        '<span class="text-bold">GHMirrorDL.exe</span>'
+        '<span>38.2 MB</span></a>'
+        '<a href="/74752iii22/gh-mirror-dl/releases/download/v1.0.2/SHA256SUMS.txt" rel="nofollow">'
+        '<span class="text-bold">SHA256SUMS.txt</span><span>82 Bytes</span></a>'
+    )
+    assets = release.parse_expanded_assets(html, "74752iii22", "gh-mirror-dl", "v1.0.2")
+    assert [a.name for a in assets] == ["GHMirrorDL.exe", "SHA256SUMS.txt"]
+    assert assets[0].size == int(38.2 * 1024 * 1024)
+    assert assets[1].size == 82
+    assert assets[0].url == "https://github.com/74752iii22/gh-mirror-dl/releases/download/v1.0.2/GHMirrorDL.exe"
+    assert assets[0].size_text.endswith("MB") and assets[1].size_text == "82 B"
+    assert release.format_size(0) == "大小未知"
+    # 空文件列表
+    assert release.parse_expanded_assets("", "a", "b", "v1") == []
+
+
+def test_dnd_extract():
+    assert dnd.extract_first_url("https://github.com/RoutineMiku/apkstart/releases/download/v0.6.7/ApkStart-0.6.7-Setup.exe") == \
+        "https://github.com/RoutineMiku/apkstart/releases/download/v0.6.7/ApkStart-0.6.7-Setup.exe"
+    assert dnd.extract_first_url("看这个镜像下载链接：https://gh-proxy.org/https://github.com/a/b/x.zip，速度很快") == \
+        "https://gh-proxy.org/https://github.com/a/b/x.zip"
+    assert dnd.extract_first_url("magnet:?xt=urn:btih:" + "b" * 40) == "magnet:?xt=urn:btih:" + "b" * 40
+    assert dnd.extract_first_url("github.com/a/b/releases/tag/v1") == "github.com/a/b/releases/tag/v1"
+    assert dnd.extract_first_url("没有任何链接的纯文本") == ""
+    assert dnd.extract_first_url("") == ""
+    assert dnd.extract_first_url("  {https://example.com/a.zip}  ") == "https://example.com/a.zip"
+    # 从拖入的 .url 快捷方式文件读取
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        pth = os.path.join(td, "demo.url")
+        with open(pth, "w", encoding="utf-8") as f:
+            f.write("[InternetShortcut]\nURL=https://github.com/74752iii22/gh-mirror-dl/releases/latest\n")
+        assert dnd.read_path_for_url(pth) == "https://github.com/74752iii22/gh-mirror-dl/releases/latest"
 
 
 def test_engines_detect():
@@ -98,5 +157,7 @@ if __name__ == "__main__":
     test_url()
     test_rank_and_total()
     test_plan()
+    test_release_parse()
+    test_dnd_extract()
     test_engines_detect()
     print("ALL OFFLINE TESTS PASSED")

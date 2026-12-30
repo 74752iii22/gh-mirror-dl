@@ -16,17 +16,22 @@ from . import __version__
 UA = f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36 GHMirrorDL/{__version__}"
 
 # 内置候选节点（可在配置文件 config.json 中增删改）
+# 2026-12 实测可用的公共 GitHub 加速节点合集；实际下载前仍会逐个并发测速并校验内容，
+# 失效/慢速节点会自动降权或过滤，不影响其他节点。
 DEFAULT_MIRRORS = [
     {"name": "GitHub 直连", "template": "{url}"},
     {"name": "gh.monlor.com", "template": "https://gh.monlor.com/{url}", "enabled": True},
-    {"name": "ghproxy.cfd", "template": "https://ghproxy.cfd/{url}", "enabled": True},
     {"name": "gh-proxy.com", "template": "https://gh-proxy.com/{url}", "enabled": True},
     {"name": "gh-proxy.org", "template": "https://gh-proxy.org/{url}", "enabled": True},
     {"name": "ghproxy.net", "template": "https://ghproxy.net/{url}", "enabled": True},
+    {"name": "ghproxy.cfd", "template": "https://ghproxy.cfd/{url}", "enabled": True},
+    {"name": "gh.nxnow.top", "template": "https://gh.nxnow.top/{url}", "enabled": True},
     {"name": "ghfast.top", "template": "https://ghfast.top/{url}", "enabled": True},
     {"name": "gh.llkk.cc", "template": "https://gh.llkk.cc/{url}", "enabled": True},
-    {"name": "mirror.ghproxy.com", "template": "https://mirror.ghproxy.com/{url}", "enabled": True},
     {"name": "ghproxy.cn", "template": "https://ghproxy.cn/{url}", "enabled": True},
+    {"name": "mirror.ghproxy.com", "template": "https://mirror.ghproxy.com/{url}", "enabled": True},
+    {"name": "gh.ddlc.top", "template": "https://gh.ddlc.top/{url}", "enabled": True},
+    {"name": "github.moeyy.xyz", "template": "https://github.moeyy.xyz/{url}", "enabled": True},
 ]
 
 HTML_PREFIXES = (b"<!doctype html", b"<html", b"<head", b"<body", b"<?xml")
@@ -108,7 +113,12 @@ def probe_one(name: str, template: str, url: str, probe_bytes: int = 512 * 1024,
     try:
         req = urllib.request.Request(
             full,
-            headers={"User-Agent": UA, "Range": f"bytes=0-{probe_bytes - 1}", "Accept": "*/*"},
+            headers={
+                "User-Agent": UA,
+                "Range": f"bytes=0-{probe_bytes - 1}",
+                "Accept": "*/*",
+                "Accept-Encoding": "identity",
+            },
         )
         r = urlopen_auto(req, timeout=timeout)
         t_headers = time.perf_counter()
@@ -136,7 +146,7 @@ def probe_one(name: str, template: str, url: str, probe_bytes: int = 512 * 1024,
         deadline = t_headers + timeout
         while got < probe_bytes and time.perf_counter() < deadline:
             try:
-                chunk = r.read(min(32768, probe_bytes - got))
+                chunk = r.read(min(65536, probe_bytes - got))
             except (socket.timeout, TimeoutError):
                 break  # 慢速节点：用已读到的数据计算速度
             if not chunk:

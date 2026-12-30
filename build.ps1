@@ -1,5 +1,5 @@
 # GHMirrorDL Windows 打包脚本：生成单文件可执行程序 dist\GHMirrorDL.exe
-# 依赖：python 3.9+、pip install pyinstaller pillow
+# 依赖：python 3.9+、pip install pyinstaller pillow tkinterdnd2
 # 内置引擎：vendor\aria2c.exe（aria2 1.37.0）与 vendor\yt-dlp.exe，缺失时脚本会尝试自动下载
 $ErrorActionPreference = "Stop"
 Set-Location -Path $PSScriptRoot
@@ -34,8 +34,23 @@ $argsList = @(
     "--hidden-import", "ghmdl.engines",
     "--hidden-import", "ghmdl.mirrors",
     "--hidden-import", "ghmdl.hardware",
-    "--hidden-import", "ghmdl.config"
+    "--hidden-import", "ghmdl.config",
+    "--hidden-import", "ghmdl.release",
+    "--hidden-import", "ghmdl.dnd",
+    "--hidden-import", "ghmdl.ui_theme",
+    "--hidden-import", "ghmdl.ui_controls",
+    "--hidden-import", "ghmdl.ui_panels",
+    "--hidden-import", "ghmdl.gui_pages",
+    "--hidden-import", "ghmdl.gui_actions",
+    "--collect-submodules", "ghmdl"
 )
+# 拖拽支持（tkinterdnd2）：未安装时自动降级为 Windows WM_DROPFILES 文件拖入，不影响打包
+python -c "import tkinterdnd2" 2>$null
+if ($LASTEXITCODE -eq 0) {
+    $argsList += @("--collect-all", "tkinterdnd2")
+} else {
+    Write-Warning "未安装 tkinterdnd2（pip install tkinterdnd2），拖拽链接文字将退回 WM_DROPFILES 文件拖入模式"
+}
 if (Test-Path "vendor\aria2c.exe") { $argsList += @("--add-binary", "vendor\aria2c.exe;vendor") }
 if (Test-Path "vendor\yt-dlp.exe") { $argsList += @("--add-binary", "vendor\yt-dlp.exe;vendor") }
 if (Test-Path "assets\icon.ico") { $argsList += @("--icon", "assets\icon.ico") }

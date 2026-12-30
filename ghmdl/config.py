@@ -38,6 +38,8 @@ def default_config() -> dict:
         "chunk_mb": 0,
         "save_dir": default_download_dir(),
         "last_url": "",
+        "github_token": "",
+        "mirror_version": 2,
     }
 
 
@@ -58,6 +60,13 @@ def load_config() -> dict:
                             "enabled": bool(m.get("enabled", True)),
                         })
                 if cleaned:
+                    # 合并新版本新增的默认镜像节点（不覆盖用户已有开关）
+                    have = {(m.get("template") or "").strip() for m in cleaned}
+                    for dm in DEFAULT_MIRRORS:
+                        tpl = (dm.get("template") or "").strip()
+                        if tpl and tpl not in have:
+                            cleaned.append({"name": dm.get("name") or tpl, "template": tpl,
+                                            "enabled": bool(dm.get("enabled", True))})
                     cfg["mirrors"] = cleaned
             for k in ("auto_threads", "auto_chunk"):
                 if isinstance(data.get(k), bool):
@@ -65,7 +74,7 @@ def load_config() -> dict:
             for k in ("threads", "chunk_mb"):
                 if isinstance(data.get(k), (int, float)):
                     cfg[k] = data[k]
-            for k in ("save_dir", "last_url"):
+            for k in ("save_dir", "last_url", "github_token"):
                 if isinstance(data.get(k), str) and data[k]:
                     cfg[k] = data[k]
     except Exception:

@@ -80,6 +80,9 @@ class DownloadEngine:
         self._shift_log: str | None = None
         self._mirror_weights: list[int] = []
         self._rr_counter = 0
+        self._live_speed: dict[str, float] = {}
+        self._last_reweight = 0.0
+        self._active_sig: tuple = ()
 
     # ------------------------------------------------------------------ 日志/统计
     def log(self, msg: str) -> None:
@@ -191,37 +194,61 @@ class DownloadEngine:
             except OSError:
                 pass
 
+    def _speed_of(self, r: ProbeResult) -> float:
+        """节点实时吞吐（EWMA）优先；尚未完成分块时退回下载前测速值。"""
+        live = self._live_speed.get(r.name, 0.0)
+        return live if live > 0 else max(1.0, r.speed_bps)
+
     def _recompute_weights(self) -> None:
-        """按实测速度给节点分配整数权重：速度快的节点分到更多分块（多节点并发聚合跑满带宽），
-        明显偏慢或连续失败的节点权重置 0（不再首轮分配，仅作重试兜底）。"""
+        """按速度给节点分配整数权重：速度快的节点分到更多分块（多节点并发聚合跑满带宽），
+        明显偏慢或连续失败的节点权重置 0（不再分配，仅作重试兜底）。
+        下载过程中会用每个分块的实测吞吐（EWMA）持续重算，实现动态流量调度。"""
         if not self._ranged:
             self._mirror_weights = []
+            self._active_sig = ()
             return
-        fastest = max(r.speed_bps for r in self._ranged)
+        speeds = [self._speed_of(r) for r in self._ranged]
+        fastest = max(speeds)
         fastest = max(1.0, fastest)
-        floor = fastest * 0.2
-        eligible = [max(1.0, r.speed_bps) for r in self._ranged
-                    if r.speed_bps >= floor and self._mirror_fails.get(r.name, 0) < 3]
+        floor = fastest * 0.15
+        eligible = [sp for r, sp in zip(self._ranged, speeds)
+                    if sp >= floor and self._mirror_fails.get(r.name, 0) < 2]
         base = min(eligible) if eligible else fastest
         weights: list[int] = []
-        for r in self._ranged:
+        for r, sp in zip(self._ranged, speeds):
             fails = self._mirror_fails.get(r.name, 0)
-            if len(self._ranged) > 1 and (fails >= 3 or r.speed_bps < floor):
+            if len(self._ranged) > 1 and (fails >= 2 or sp < floor):
                 weights.append(0)
             else:
-                weights.append(max(1, min(12, int(round(max(1.0, r.speed_bps) / base)))))
+                weights.append(max(1, min(16, int(round(max(1.0, sp) / base)))))
         if sum(weights) == 0:
-            best = max(range(len(self._ranged)), key=lambda i: self._ranged[i].speed_bps)
+            best = max(range(len(self._ranged)), key=lambda i: speeds[i])
             weights[best] = 1
         self._mirror_weights = weights
+        self._active_sig = tuple(m.name for m, w in zip(self._ranged, weights) if w > 0)
 
     def _pick_mirror(self, attempt: int, exclude: str | None = None) -> ProbeResult:
-        """attempt=0 时按速度权重轮询分配（多节点并发）；重试时优先轮换到其他节点。"""
+        """attempt=0 时按实时速度权重轮询分配（多节点并发）；重试时优先轮换到其他节点。"""
+        notice = None
+        chosen = None
         with self._lock:
             if not self._ranged:
                 raise RuntimeError("没有可用节点")
             if len(self._mirror_weights) != len(self._ranged):
                 self._recompute_weights()
+                self._last_reweight = time.perf_counter()
+            now = time.perf_counter()
+            if attempt == 0 and now - self._last_reweight >= 1.2:
+                self._last_reweight = now
+                old_sig = self._active_sig
+                self._recompute_weights()
+                if len(self._ranged) > 1 and self._active_sig != old_sig:
+                    n = len(self._active_sig)
+                    self.used_mirror = f"多节点聚合 ×{n}" if n > 1 else (self._active_sig[0] if self._active_sig else self.used_mirror)
+                    detail = "、".join(
+                        f"{m.name}×{w}" for m, w in zip(self._ranged, self._mirror_weights) if w > 0
+                    )
+                    notice = f"实时调度更新：{detail}"
             pairs = list(zip(self._ranged, self._mirror_weights))
             active = [(m, w) for m, w in pairs if w > 0] or pairs
             pool = [(m, w) for m, w in active if m.name != exclude] or active
@@ -232,9 +259,15 @@ class DownloadEngine:
                 for m, w in pool:
                     x -= w
                     if x < 0:
-                        return m
-                return pool[-1][0]
-            return pool[attempt % len(pool)][0]
+                        chosen = m
+                        break
+                if chosen is None:
+                    chosen = pool[-1][0]
+            else:
+                chosen = pool[attempt % len(pool)][0]
+        if notice:
+            self.log(notice)
+        return chosen
 
     def _record_mirror_fail(self, name: str) -> None:
         msg = None
@@ -242,6 +275,8 @@ class DownloadEngine:
             if not self._ranged:
                 return
             self._mirror_fails[name] = self._mirror_fails.get(name, 0) + 1
+            if name in self._live_speed:
+                self._live_speed[name] *= 0.5
             if name == self._ranged[0].name and self._mirror_fails[name] >= 3 and len(self._ranged) > 1:
                 bad = self._ranged.pop(0)
                 self._ranged.append(bad)
@@ -259,9 +294,11 @@ class DownloadEngine:
 
     def _fetch_chunk(self, fh, mirror: ProbeResult, start: int, end: int, acct: dict) -> None:
         full = build_mirror_url(mirror.template, self.url)
+        t_start = time.perf_counter()
         req = urllib.request.Request(
             full,
-            headers={"User-Agent": UA, "Range": f"bytes={start}-{end}", "Accept": "*/*"},
+            headers={"User-Agent": UA, "Range": f"bytes={start}-{end}", "Accept": "*/*",
+                     "Accept-Encoding": "identity"},
         )
         r = urlopen_auto(req, timeout=10.0)
         try:
@@ -294,7 +331,12 @@ class DownloadEngine:
                 r.close()
             except Exception:
                 pass
+        elapsed = max(1e-3, time.perf_counter() - t_start)
+        got_n = acct.get("got") or (end - start + 1)
+        inst_speed = got_n / elapsed
         with self._lock:
+            old_sp = self._live_speed.get(mirror.name, 0.0)
+            self._live_speed[mirror.name] = inst_speed if old_sp <= 0 else (old_sp * 0.6 + inst_speed * 0.4)
             if len(self._ranged) == 1:
                 self.used_mirror = mirror.name
 
@@ -409,8 +451,8 @@ class DownloadEngine:
             weight_txt = "、".join(f"{m.name}×{w}" for m, w in active_pairs)
             extra = f"；低速/失败节点暂不首轮分配：{'、'.join(idle)}" if idle else ""
             self.log(
-                f"分块模式：{self.chunk_count} 块 × {self.chunk_size / 1024 / 1024:.2f} MB，"
-                f"{nthreads} 线程，{len(active_pairs)} 个节点按测速权重并发聚合：{weight_txt}{extra}"
+                f"极速分块模式：{self.chunk_count} 块 × {self.chunk_size / 1024 / 1024:.2f} MB，"
+                f"{nthreads} 线程，{len(active_pairs)} 个节点并发聚合（按实时速度动态调度）：{weight_txt}{extra}"
             )
         else:
             self.log(
