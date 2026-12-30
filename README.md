@@ -182,7 +182,6 @@ ghmdl/
   mirrors.py            13 个候选节点、URL 处理、并发测速
   hardware.py           软硬件探测与极速线程/分块策略
   config.py             配置读写（自动合并新增默认镜像）
-  ui_theme.py / ui_controls.py / ui_panels.py   程序运行所需的基础绘制与组件模块
 vendor/                 构建时下载的 aria2c.exe / yt-dlp.exe（不提交，CI 自动获取并打包）
 tools/make_icon.py      图标生成（pillow）
 tests/test_network.py   联网自测
