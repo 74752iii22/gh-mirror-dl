@@ -2,3 +2,4 @@
 # 仅“构建 Windows EXE / 生成图标”时需要以下构建依赖：
 pyinstaller>=6.0
 pillow>=10.0
+tkinterdnd2>=0.4.0

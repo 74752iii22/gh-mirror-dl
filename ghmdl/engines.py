@@ -302,7 +302,7 @@ class Aria2Engine:
         self.dest = dest or os.path.join(self.save_dir, "download.bin")
         self.expected_sha = (sha256 or "").strip().lower() or None
         self.used_mirror = mirror_label or "aria2"
-        self.split = max(4, min(16, int(threads or 16)))
+        self.split = max(4, min(32, int(threads or 32)))
 
         self._lock = threading.RLock()
         self._logs: deque[str] = deque(maxlen=600)
@@ -376,8 +376,9 @@ class Aria2Engine:
             "--file-allocation=none",
             "--auto-file-renaming=true",
             f"--split={self.split}",
-            f"--max-connection-per-server={self.split}",
+            f"--max-connection-per-server={min(self.split, 16)}",
             "--min-split-size=1M",
+            "--piece-length=1M",
             "--connect-timeout=15",
             "--timeout=30",
             "--max-tries=5",
@@ -786,7 +787,7 @@ class YtDlpEngine:
             "--print", "after_move:GHDEST|%(filepath)s",
             "--no-simulate",
             "--windows-filenames",
-            "--concurrent-fragments", "16",
+            "--concurrent-fragments", "32",
             "--retries", "5",
             "--fragment-retries", "10",
             "-P", self.save_dir,

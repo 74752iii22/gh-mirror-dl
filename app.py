@@ -51,7 +51,7 @@ def run_cli(argv: list[str]) -> int:
         os.makedirs(args.out_dir, exist_ok=True)
         dest = os.path.join(args.out_dir, suggest_name(url, kind))
         plan = hardware.recommend_plan(None, threads=args.threads if args.threads > 0 else None)
-        threads = max(4, min(16, int(plan["threads"])))
+        threads = max(4, min(32, int(plan["threads"])))
         eng = create_engine(kind, url, args.out_dir, dest, threads=threads, sha256=args.sha256 or None)
         if eng is None:
             print("不支持的链接类型")
@@ -200,10 +200,26 @@ def run_smoke_test(outfile: str | None = None) -> int:
     for s in samples:
         app._update_probe_row(s)
     root.update()
+    # 合成一份 Release 数据，验证“Release 卡片 + 资产文件列表”渲染（离线，不联网）
+    from ghmdl import release as _release
+
+    demo_rel = _release.ReleaseInfo(
+        owner="74752iii22", repo="gh-mirror-dl", tag="v1.0.2", title="v1.0.2", source="smoke",
+        assets=[
+            _release.Asset("GHMirrorDL.exe", 38600000, "https://github.com/74752iii22/gh-mirror-dl/releases/download/v1.0.2/GHMirrorDL.exe", "v1.0.2"),
+            _release.Asset("SHA256SUMS.txt", 82, "https://github.com/74752iii22/gh-mirror-dl/releases/download/v1.0.2/SHA256SUMS.txt", "v1.0.2"),
+        ],
+    )
+    app.release_seq += 1
+    app._on_release_done(app.release_seq, demo_rel, "")
+    root.update()
+    assert len(app.asset_list.items) == 2, "Release 资产列表未正确渲染"
     # 遍历三个页面 / 通知条 / 可展开日志，确认全部可渲染
     app._show_page("nodes", animate=False)
     root.update()
     app._show_page("settings", animate=False)
+    root.update()
+    app._toggle_mirror_panel()
     root.update()
     app._show_page("download", animate=False)
     root.update()

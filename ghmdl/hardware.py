@@ -82,19 +82,20 @@ def recommend_plan(total: int | None, threads: int | None = None, chunk_mb: floa
     mem = total_memory_bytes()
     mem_gb = mem / GB if mem else 0.0
 
-    # 1) 硬件上限：CPU 逻辑线程 * 6 起步，受内存约束（每线程约需几百 KB 缓冲，过高的并发反而触发对端限速）
+    # 1) 硬件上限（v1.0.2 极速策略）：CPU 逻辑线程 × 12 起步，受可用内存约束。
+    #    每个分块只占几 MB 缓冲，大文件用高并发 + 多节点聚合才能跑满带宽。
     if mem_gb <= 0:
-        mem_cap = 64
+        mem_cap = 128
     elif mem_gb < 4:
-        mem_cap = 16
+        mem_cap = 24
     elif mem_gb < 8:
-        mem_cap = 32
+        mem_cap = 64
     elif mem_gb < 16:
-        mem_cap = 48
+        mem_cap = 128
     else:
-        mem_cap = 96
+        mem_cap = 192
 
-    auto_threads = max(16, min(cpus * 6, mem_cap, 128))
+    auto_threads = max(16, min(cpus * 12, mem_cap, 192))
 
     # 2) 文件大小修正：小文件不需要太多连接
     if total:
@@ -103,13 +104,15 @@ def recommend_plan(total: int | None, threads: int | None = None, chunk_mb: floa
         elif total < 4 * MB:
             auto_threads = min(auto_threads, 8)
         elif total < 32 * MB:
-            auto_threads = min(auto_threads, 24)
+            auto_threads = min(auto_threads, 32)
         elif total < 128 * MB:
-            auto_threads = min(auto_threads, 48)
+            auto_threads = min(auto_threads, 64)
+        elif total < 512 * MB:
+            auto_threads = min(auto_threads, 112)
 
-    # 3) 分块大小：让每个线程约分到 3 个块，兼顾负载均衡与状态文件开销
+    # 3) 分块大小：让每个线程约分到 4 个块，兼顾多节点负载均衡与尾部速度
     if total:
-        target = total // max(1, auto_threads * 3)
+        target = total // max(1, auto_threads * 4)
         auto_chunk = _round_chunk(max(256 * KB, target))
         if total <= 256 * KB:
             auto_chunk = max(1, total)
@@ -126,7 +129,7 @@ def recommend_plan(total: int | None, threads: int | None = None, chunk_mb: floa
     final_threads = max(1, min(final_threads, 256))
     auto = threads is None and chunk_mb is None
     reason = (
-        f"CPU {cpus} 线程 / 内存 {mem_gb:.1f} GB → 自动 {final_threads} 线程，分块 {final_chunk / MB:.2f} MB"
+        f"极速模式 · CPU {cpus} 线程 / 内存 {mem_gb:.1f} GB → 自动 {final_threads} 线程，分块 {final_chunk / MB:.2f} MB"
         if auto
         else f"手动设置：{final_threads} 线程，分块 {final_chunk / MB:.2f} MB"
     )
