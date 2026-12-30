@@ -34,7 +34,7 @@
 1. `python tests/test_offline.py` 离线单测；
 2. 生成图标并用 PyInstaller 打包单文件 EXE；
 3. 运行 `GHMirrorDL.exe --smoke-test`，确认图形界面可启动并完成渲染（`SMOKE OK`）；
-4. 生成 `SHA256SUMS.txt` 并创建/更新本 Release，上传 `GHMirrorDL.exe` 与 `SHA256SUMS.txt`。
+4. 生成 `SHA256SUMS.txt` 并创建/更新本 Release，上传 `GHMirrorDL.exe` 与 `SHA256SUMS.txt`（若同名 Release 已存在，则覆盖上传资产并更新发行说明，可重复执行）。
 
 ## 已知限制与风险
 
