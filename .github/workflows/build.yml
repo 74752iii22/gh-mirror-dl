@@ -31,7 +31,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install build deps
-        run: python -m pip install --upgrade pip pyinstaller pillow
+        run: python -m pip install --upgrade pip pyinstaller pillow tkinterdnd2
 
       - name: Fetch bundled engines (aria2c + yt-dlp)
         shell: pwsh
@@ -61,9 +61,16 @@ jobs:
           --add-binary "vendor/aria2c.exe;vendor"
           --add-binary "vendor/yt-dlp.exe;vendor"
           --icon "assets/icon.ico"
+          --collect-all tkinterdnd2
           --hidden-import ghmdl.gui --hidden-import ghmdl.engine
           --hidden-import ghmdl.engines --hidden-import ghmdl.mirrors
-          --hidden-import ghmdl.hardware --hidden-import ghmdl.config app.py
+          --hidden-import ghmdl.hardware --hidden-import ghmdl.config
+          --hidden-import ghmdl.release --hidden-import ghmdl.dnd
+          --hidden-import ghmdl.ui_theme --hidden-import ghmdl.ui_controls
+          --hidden-import ghmdl.ui_panels --hidden-import ghmdl.gui_pages
+          --hidden-import ghmdl.gui_actions
+          --collect-submodules ghmdl
+          app.py
 
       - name: Smoke test EXE (GUI boots and renders)
         shell: pwsh
