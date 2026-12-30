@@ -81,7 +81,7 @@ def test_engines_detect():
     assert engines.resolve_input("   ")[0] == ""
     assert engines.resolve_input("http://")[0] == ""
     assert engines.resolve_input("ftp://")[2] == "ftp"
-    # 镜像过滤：GitHub 用全部节点，其他直链仅用 {url} 直连模板
+    # 镜像过滤：GitHub 用全部节点，其他直链仅用直连模板
     cfgs = [
         {"name": "直连", "template": "{url}", "enabled": True},
         {"name": "镜像A", "template": "https://m.example/{url}", "enabled": True},
