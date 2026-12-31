@@ -1,0 +1,39 @@
+name: Publish Mobile APK to v1.0.2
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/release-mobile.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mobile-apk-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download and verify APK
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          curl -fsSL --retry 3 --max-time 120 "https://aka.doubaocdn.com/s/mqLzY4ra2z" -o out/GHMirrorDL-Mobile-v1.0.0.apk
+          echo "391dd9796a48622e48e9e0724e9a2c0af42ff5f05b365a71bc1cf9e89a1aae2a  out/GHMirrorDL-Mobile-v1.0.0.apk" | sha256sum -c -
+          ls -lh out/GHMirrorDL-Mobile-v1.0.0.apk
+      - name: Upload APK to release v1.0.2
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release upload v1.0.2 out/GHMirrorDL-Mobile-v1.0.0.apk --clobber --repo "$GITHUB_REPOSITORY"
+          gh release download v1.0.2 --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS.txt --dir out --clobber
+          if ! grep -q "GHMirrorDL-Mobile-v1.0.0.apk" out/SHA256SUMS.txt; then
+            echo "391dd9796a48622e48e9e0724e9a2c0af42ff5f05b365a71bc1cf9e89a1aae2a  GHMirrorDL-Mobile-v1.0.0.apk" >> out/SHA256SUMS.txt
+          fi
+          gh release upload v1.0.2 out/SHA256SUMS.txt --clobber --repo "$GITHUB_REPOSITORY"
+          gh release view v1.0.2 --repo "$GITHUB_REPOSITORY" --json tagName,assets --jq '.tagName, (.assets[] | .name + " " + (.size|tostring))'
